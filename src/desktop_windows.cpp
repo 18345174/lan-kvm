@@ -179,7 +179,17 @@ private:
         std::string error;
         if (!settings_.save(error)) { set_status("保存失败: " + error); return; }
         if (controller_) controller_->apply_settings(settings_);
-        if (settings_.pairing_secret.empty()) set_status("请输入配对密钥");
+        if (settings_.pairing_secret.empty()) {
+            set_status("请输入配对密钥");
+            return;
+        }
+        if (controller_ && controller_->state() == lan_kvm::AppState::stopped) {
+            if (!controller_->start(error)) {
+                set_status("启动失败: " + error);
+                return;
+            }
+        }
+        set_status("已启动，等待 Mac 控制端连接");
     }
 
     void set_status(const std::string& message) { SetWindowTextW(status_, widen(message).c_str()); }
