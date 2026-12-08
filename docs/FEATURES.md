@@ -6,6 +6,8 @@ The controller owns the local pointer until it reaches the right edge of its pri
 
 The target starts in remote mode. Its local pointer and keyboard events are consumed while remote mode is active. When the real target pointer reaches the left edge and continues moving left, it sends `cursor_leave`, releases remote state, and returns to local input. The controller receives that message and warps its pointer to the right edge of its primary display.
 
+Keyboard input is normalized across platforms: Mac Command is injected as Windows Ctrl, and Windows Ctrl is injected as Mac Command. The ANSI number row, punctuation, function keys, navigation keys, and numeric keypad use platform-specific key-code mappings rather than forwarding one platform's numeric code as the other platform's virtual key.
+
 Injected events are tagged and filtered at the native hook layer. A disconnect or stop calls `release_all()` on the active platform adapter.
 
 ## Clipboard contract

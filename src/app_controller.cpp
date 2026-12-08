@@ -1,7 +1,9 @@
 #include "lan_kvm/app_controller.hpp"
 
 #include <chrono>
+#include <cstdarg>
 #include <cstring>
+#include <cstdio>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -17,6 +19,17 @@
 namespace lan_kvm {
 
 namespace {
+void controller_log(const char* format, ...) {
+    FILE* file = std::fopen("/tmp/lan-kvm-input.log", "a");
+    if (!file) return;
+    va_list args;
+    va_start(args, format);
+    std::vfprintf(file, format, args);
+    va_end(args);
+    std::fputc('\n', file);
+    std::fclose(file);
+}
+
 void close_socket(uintptr_t socket_fd) {
 #ifdef _WIN32
     closesocket(static_cast<SOCKET>(socket_fd));
@@ -120,7 +133,11 @@ void AppController::discovery_loop() {
 void AppController::listen_loop() {
     std::string error;
     const uintptr_t listener = create_listener(settings_.port, error);
-    if (listener == 0) { set_state(AppState::error, error); return; }
+    if (listener == 0) {
+        set_state(AppState::error, "Windows 监听失败：TCP " + std::to_string(settings_.port) + "，" + error);
+        return;
+    }
+    set_state(AppState::waiting, "正在监听 TCP " + std::to_string(settings_.port) + "，等待 Mac 控制端");
     const auto native_listener = static_cast<decltype(::socket(AF_INET, SOCK_STREAM, 0))>(listener);
     while (!stop_requested_.load()) {
         fd_set readable;
@@ -156,14 +173,17 @@ void AppController::listen_loop() {
 }
 
 void AppController::connect_to_peer(DiscoveredPeer peer) {
+    controller_log("connecting peer address=%s port=%u", peer.address.c_str(), peer.port);
     set_state(AppState::connecting, "正在连接 " + peer.address);
     auto session = std::make_unique<Session>(settings_.to_session_config());
     std::string error;
     if (!session->connect(peer.address, peer.port, error)) {
-        set_state(AppState::error, error);
+        controller_log("session connect failed: %s", error.c_str());
+        set_state(AppState::error, "连接 Windows 失败：" + peer.address + ":" + std::to_string(peer.port) + "，" + error);
         return;
     }
     session_ = std::move(session);
+    controller_log("session connect returned successfully");
     set_state(AppState::connected, "已连接到 " + peer.address);
 }
 

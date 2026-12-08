@@ -5,8 +5,23 @@
 
 #include <chrono>
 #include <cstring>
+#include <cstdarg>
+#include <cstdio>
 
 namespace lan_kvm {
+
+namespace {
+void session_log(const char* format, ...) {
+    FILE* file = std::fopen("/tmp/lan-kvm-input.log", "a");
+    if (!file) return;
+    va_list args;
+    va_start(args, format);
+    std::vfprintf(file, format, args);
+    va_end(args);
+    std::fputc('\n', file);
+    std::fclose(file);
+}
+}
 
 namespace {
 uint64_t now_us() {
@@ -50,6 +65,7 @@ bool Session::connect(const std::string& host, uint16_t port, std::string& error
 }
 
 bool Session::start_after_connect(std::string& error) {
+    session_log("session start_after_connect role=%s", config_.role == SessionConfig::Role::target ? "target" : "controller");
     if (!input_platform_ || !clipboard_platform_) { error = "platform adapter unavailable"; return false; }
     input_router_ = std::make_unique<InputRouter>(*input_platform_);
     input_router_->set_edge_config(config_.edge);
@@ -65,6 +81,7 @@ bool Session::start_after_connect(std::string& error) {
         }
     });
     input_router_->set_enter_handler([this](std::string& send_error) {
+        session_log("controller sending cursor_enter");
         if (!connection_ || !connection_->send({MessageType::cursor_enter, {}}, send_error)) return false;
         if (config_.role == SessionConfig::Role::controller && input_platform_) {
             const auto screens = input_platform_->screens();
@@ -86,10 +103,17 @@ bool Session::start_after_connect(std::string& error) {
         std::string error;
         connection_->send({MessageType::cursor_leave, {}}, error);
     });
-    if (!input_router_->start(error)) return false;
+    if (!input_router_->start(error)) {
+        session_log("input platform start failed: %s", error.c_str());
+        return false;
+    }
+    session_log("input platform started");
 
     clipboard_sync_ = std::make_unique<ClipboardSync>(*clipboard_platform_, *connection_);
-    if (config_.allow_clipboard && !clipboard_sync_->start(error)) return false;
+    if (config_.allow_clipboard && !clipboard_sync_->start(error)) {
+        session_log("clipboard platform start failed: %s", error.c_str());
+        return false;
+    }
 
     Hello hello;
     hello.device_id = config_.device_id;
@@ -142,6 +166,7 @@ void Session::handle_frame(const Frame& frame) {
         case MessageType::hello_ack:
             break;
         case MessageType::cursor_enter:
+            session_log("received cursor_enter role=%s", config_.role == SessionConfig::Role::target ? "target" : "controller");
             if (input_router_) {
                 const auto screens = input_platform_->screens();
                 for (const auto& screen : screens) {

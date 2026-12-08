@@ -1,16 +1,32 @@
 #if defined(__APPLE__)
 
 #include "lan_kvm/platform.hpp"
+#include "lan_kvm/key_mapping.hpp"
 
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 
 #include <atomic>
+#include <cstdarg>
+#include <cstdio>
 #include <mutex>
 #include <set>
 #include <thread>
 
 namespace lan_kvm {
+
+namespace {
+void mac_input_log(const char* format, ...) {
+    FILE* file = std::fopen("/tmp/lan-kvm-input.log", "a");
+    if (!file) return;
+    va_list args;
+    va_start(args, format);
+    std::vfprintf(file, format, args);
+    va_end(args);
+    std::fputc('\n', file);
+    std::fclose(file);
+}
+}
 
 class MacInputPlatform final : public InputPlatform {
 public:
@@ -20,6 +36,13 @@ public:
         if (!AXIsProcessTrusted()) {
             error = "macOS Accessibility permission is required";
             return false;
+        }
+        const auto displays = [NSScreen screens];
+        for (NSScreen* screen in displays) {
+            const NSRect frame = [screen frame];
+            mac_input_log("NSScreen frame x=%g y=%g w=%g h=%g scale=%g primary=%d",
+                          frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
+                          [screen backingScaleFactor], screen == [NSScreen mainScreen] ? 1 : 0);
         }
         handler_ = std::move(handler);
         CGEventMask mask = CGEventMaskBit(kCGEventMouseMoved) |
@@ -82,13 +105,24 @@ public:
             cg_event = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitPixel, 2,
                                                       event.wheel_y, event.wheel_x);
         } else if (event.kind == InputKind::key_down || event.kind == InputKind::key_up) {
-            cg_event = CGEventCreateKeyboardEvent(nullptr, static_cast<CGKeyCode>(windows_vk_to_mac_key(event.key)),
+            const bool windows_shortcut = event.source_platform == Platform::windows &&
+                                          ((event.modifiers & modifier_control) != 0 ||
+                                           event.key == 0x11 || event.key == 0xA2 || event.key == 0xA3);
+            const uint16_t mac_key = windows_vk_to_mac_keycode(event.key, windows_shortcut);
+            if (mac_key == 0) { error = "unsupported Windows key code"; return false; }
+            cg_event = CGEventCreateKeyboardEvent(nullptr,
+                                                   static_cast<CGKeyCode>(mac_key),
                                                    event.kind == InputKind::key_down);
             CGEventFlags flags = 0;
             if (event.modifiers & modifier_command) flags |= kCGEventFlagMaskCommand;
             if (event.modifiers & modifier_shift) flags |= kCGEventFlagMaskShift;
-            if (event.modifiers & modifier_control) flags |= kCGEventFlagMaskControl;
+            if ((event.modifiers & modifier_control) != 0) {
+                flags |= event.source_platform == Platform::windows
+                    ? kCGEventFlagMaskCommand
+                    : kCGEventFlagMaskControl;
+            }
             if (event.modifiers & modifier_alt) flags |= kCGEventFlagMaskAlternate;
+            if (windows_shortcut) flags |= kCGEventFlagMaskCommand;
             CGEventSetFlags(cg_event, flags);
         }
         if (!cg_event) { error = "unsupported macOS input event"; return false; }
@@ -122,21 +156,16 @@ public:
 
     std::vector<ScreenInfo> screens() const override {
         std::vector<ScreenInfo> result;
-        uint32_t display_count = 0;
-        if (CGGetActiveDisplayList(0, nullptr, &display_count) != kCGErrorSuccess) return result;
-        std::vector<CGDirectDisplayID> display_ids(display_count);
-        if (CGGetActiveDisplayList(display_count, display_ids.data(), &display_count) != kCGErrorSuccess) return result;
-        const CGDirectDisplayID primary_id = CGMainDisplayID();
-        for (CGDirectDisplayID display_id : display_ids) {
-            const CGRect frame = CGDisplayBounds(display_id);
+        for (NSScreen* screen in [NSScreen screens]) {
+            const NSRect frame = [screen frame];
             ScreenInfo info;
-            info.id = "display-" + std::to_string(display_id);
+            info.id = [[screen localizedName] UTF8String] ?: "display";
             info.x = static_cast<int32_t>(frame.origin.x);
             info.y = static_cast<int32_t>(frame.origin.y);
             info.width = static_cast<int32_t>(frame.size.width);
             info.height = static_cast<int32_t>(frame.size.height);
-            info.scale = 1.0f;
-            info.primary = display_id == primary_id;
+            info.scale = static_cast<float>([screen backingScaleFactor]);
+            info.primary = screen == [NSScreen mainScreen];
             result.push_back(std::move(info));
         }
         return result;
@@ -163,6 +192,14 @@ private:
         if (flags & kCGEventFlagMaskAlternate) converted.modifiers |= modifier_alt;
         if (flags & kCGEventFlagMaskCommand) converted.modifiers |= modifier_command;
         converted.source_platform = Platform::macos;
+        static uint32_t callback_log_count = 0;
+        if (type == kCGEventMouseMoved && callback_log_count < 20) {
+            mac_input_log("event mouse x=%g y=%g dx=%lld dy=%lld", CGEventGetLocation(event).x,
+                          CGEventGetLocation(event).y,
+                          CGEventGetIntegerValueField(event, kCGMouseEventDeltaX),
+                          CGEventGetIntegerValueField(event, kCGMouseEventDeltaY));
+            ++callback_log_count;
+        }
         const auto source = CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID);
         if (source == 0x4c4b56) return event;
 
@@ -187,34 +224,6 @@ private:
     }
 
     EventHandler handler_;
-
-    static uint16_t windows_vk_to_mac_key(uint16_t vk) {
-        static const uint16_t letters[] = {0, 1, 2, 3, 4, 5, 11, 6, 7, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 16, 6, 10};
-        if (vk >= 'A' && vk <= 'Z') return letters[vk - 'A'];
-        if (vk >= '0' && vk <= '9') {
-            static const uint16_t digits[] = {29, 18, 19, 20, 21, 23, 22, 26, 28, 25};
-            return digits[vk - '0'];
-        }
-        switch (vk) {
-            case 0x0D: return 36; // VK_RETURN
-            case 0x09: return 48; // VK_TAB
-            case 0x20: return 49; // VK_SPACE
-            case 0x08: return 51; // VK_BACK
-            case 0x1B: return 53; // VK_ESCAPE
-            case 0x10: return 56; // VK_SHIFT
-            case 0x11: return 59; // VK_CONTROL
-            case 0x12: return 58; // VK_MENU
-            case 0x5B: case 0x5C: return 55; // VK_LWIN/VK_RWIN
-            case 0x25: return 123; // VK_LEFT
-            case 0x27: return 124; // VK_RIGHT
-            case 0x28: return 125; // VK_DOWN
-            case 0x26: return 126; // VK_UP
-            case 0x2E: return 117; // VK_DELETE
-            case 0x24: return 115; // VK_HOME
-            case 0x23: return 119; // VK_END
-            default: return vk;
-        }
-    }
 
     CFMachPortRef tap_ = nullptr;
     CFRunLoopRef run_loop_ = nullptr;

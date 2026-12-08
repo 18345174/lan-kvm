@@ -1,9 +1,41 @@
 #include "lan_kvm/frame.hpp"
+#include "lan_kvm/input_router.hpp"
+#include "lan_kvm/key_mapping.hpp"
 
 #include <cassert>
 #include <iostream>
+#include <string>
+#include <vector>
 
 using namespace lan_kvm;
+
+namespace {
+class FakeInputPlatform final : public InputPlatform {
+public:
+    bool start(EventHandler handler, std::string&) override {
+        handler_ = std::move(handler);
+        return true;
+    }
+
+    void stop() override {}
+
+    bool inject(const InputEvent&, std::string&) override { return true; }
+
+    void move_cursor_to(int32_t, int32_t) override {}
+    void set_cursor_visible(bool) override {}
+    void set_cursor_captured(bool) override {}
+    void release_all() override {}
+
+    std::vector<ScreenInfo> screens() const override {
+        return {{"primary", 0, 0, 1920, 1080, 1.0f, true}};
+    }
+
+    bool emit(const InputEvent& event) { return handler_ && handler_(event); }
+
+private:
+    EventHandler handler_;
+};
+}
 
 int main() {
     InputEvent input;
@@ -38,5 +70,41 @@ int main() {
     assert(parse_hello_frame(hello_frame, decoded_hello, error));
     assert(decoded_hello.device_id == hello.device_id);
     assert(decoded_hello.screens.front().width == 1920);
+
+    FakeInputPlatform platform;
+    InputRouter router(platform);
+    EdgeConfig edge;
+    edge.margin_px = 2;
+    router.set_edge_config(edge);
+    router.set_remote_target(true);
+    bool left_edge_seen = false;
+    router.set_leave_handler([&] { left_edge_seen = true; });
+    assert(router.start(error));
+    router.set_mode(ControlMode::remote);
+
+    // At the Windows desktop boundary, WH_MOUSE_LL may report x=0 and dx=0
+    // because the cursor cannot move beyond the edge.
+    InputEvent boundary;
+    boundary.kind = InputKind::mouse_move;
+    boundary.x = 0;
+    boundary.y = 540;
+    boundary.dx = 0;
+    assert(platform.emit(boundary));
+    assert(left_edge_seen);
+    assert(router.mode() == ControlMode::local);
+
+    assert(mac_keycode_to_windows_vk(18) == '1');
+    assert(mac_keycode_to_windows_vk(19) == '2');
+    assert(mac_keycode_to_windows_vk(29) == '0');
+    assert(mac_keycode_to_windows_vk(54) == 0x11); // Command -> Ctrl
+    assert(mac_keycode_to_windows_vk(103) == 0x7A); // F11
+    assert(mac_keycode_to_windows_vk(111) == 0x7B); // F12
+    assert(windows_vk_to_mac_keycode('C') == 8);
+    assert(windows_vk_to_mac_keycode(0x11, true) == 55); // Ctrl -> Command for shortcuts
+    assert(windows_vk_to_mac_keycode(0xA2, true) == 55); // Left Ctrl -> Command
+    assert(windows_vk_to_mac_keycode(0xA3, true) == 55); // Right Ctrl -> Command
+    assert(windows_vk_to_mac_keycode(0x7A) == 103); // F11
+    assert(windows_vk_to_mac_keycode(0x7B) == 111); // F12
+
     std::cout << "core tests passed\n";
 }

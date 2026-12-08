@@ -133,10 +133,15 @@ std::string std_string(NSString* value) {
 - (void)bindController {
     LanKvmDesktop* weakSelf = self;
     controller_->set_state_handler([weakSelf](AppState state, const std::string& message) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf setStatus:message state:state]; });
+        // Copy callback data before dispatching. AppController invokes this
+        // handler from worker threads and the reference is only valid for the
+        // duration of the callback.
+        const std::string message_copy = message;
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf setStatus:message_copy state:state]; });
     });
     controller_->set_peer_handler([weakSelf](const DiscoveredPeer& peer) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf addPeer:peer]; });
+        const DiscoveredPeer peer_copy = peer;
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf addPeer:peer_copy]; });
     });
 }
 

@@ -1,6 +1,7 @@
 #ifdef _WIN32
 
 #include "lan_kvm/platform.hpp"
+#include "lan_kvm/key_mapping.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -73,7 +74,8 @@ public:
             input.mi.mouseData = event.wheel_y;
         } else if (event.kind == InputKind::key_down || event.kind == InputKind::key_up) {
             input.type = INPUT_KEYBOARD;
-            input.ki.wVk = mac_key_to_windows_vk(event.key);
+            input.ki.wVk = mac_keycode_to_windows_vk(event.key);
+            if (input.ki.wVk == 0) { error = "unsupported macOS key code"; return false; }
             input.ki.dwFlags = event.kind == InputKind::key_up ? KEYEVENTF_KEYUP : 0;
         } else { error = "unsupported Windows input event"; return false; }
         input.ki.dwExtraInfo = kInjectedTag;
@@ -120,19 +122,6 @@ public:
     }
 
 private:
-    static WORD mac_key_to_windows_vk(uint16_t key) {
-        static const WORD letters[] = {'A', 'S', 'D', 'F', 'H', 'G', 'Z', 'X', 'C', 'V', 0, 'B', 'Q', 'W', 'E', 'R', 'Y', 'T', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '1', '0', 'O', 'U', 0, 'I', 'P', 0, 'L', 'J', 0, 'K', 0, 0, 0, 0, 'N', 'M'};
-        if (key < sizeof(letters) / sizeof(letters[0]) && letters[key]) return letters[key];
-        switch (key) {
-            case 36: return VK_RETURN; case 48: return VK_TAB; case 49: return VK_SPACE;
-            case 51: return VK_BACK; case 53: return VK_ESCAPE; case 56: case 60: return VK_SHIFT;
-            case 59: case 62: return VK_CONTROL; case 58: case 61: return VK_MENU;
-            case 55: case 54: return VK_CONTROL; case 123: return VK_LEFT; case 124: return VK_RIGHT;
-            case 125: return VK_DOWN; case 126: return VK_UP; case 117: return VK_DELETE;
-            default: return static_cast<WORD>(key);
-        }
-    }
-
     static constexpr ULONG_PTR kInjectedTag = 0x4c4b5631;
     static LRESULT CALLBACK keyboard_callback(int code, WPARAM message, LPARAM data) {
         if (code < 0 || !instance_) return CallNextHookEx(nullptr, code, message, data);
