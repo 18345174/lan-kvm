@@ -1,0 +1,23 @@
+# Local build output
+build/
+build-*/
+
+# IDE and platform metadata
+.vs/
+.vscode/
+*.user
+*.suo
+*.vcxproj.user
+.DS_Store
+
+# Local settings and archives
+settings.conf
+*.zip
+
+# MSYS2/CMake temporary output
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Makefile
+

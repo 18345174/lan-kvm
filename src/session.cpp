@@ -1,0 +1,185 @@
+#include "lan_kvm/session.hpp"
+
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+
+#include <chrono>
+#include <cstring>
+
+namespace lan_kvm {
+
+namespace {
+uint64_t now_us() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+std::string hmac_hex(const std::string& secret, const std::string& message) {
+    unsigned char digest[EVP_MAX_MD_SIZE]{};
+    unsigned int length = 0;
+    HMAC(EVP_sha256(), secret.data(), static_cast<int>(secret.size()),
+         reinterpret_cast<const unsigned char*>(message.data()), message.size(), digest, &length);
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(length * 2);
+    for (unsigned int i = 0; i < length; ++i) {
+        result.push_back(hex[digest[i] >> 4]);
+        result.push_back(hex[digest[i] & 0xf]);
+    }
+    return result;
+}
+}
+
+Session::Session(SessionConfig config) : config_(std::move(config)) {
+    input_platform_ = create_input_platform();
+    clipboard_platform_ = create_clipboard_platform();
+}
+
+Session::~Session() { stop(); }
+
+bool Session::accept(uintptr_t native_socket, std::string& error) {
+    connection_ = std::make_unique<Connection>();
+    if (!connection_->adopt_socket(native_socket, error)) return false;
+    return start_after_connect(error);
+}
+
+bool Session::connect(const std::string& host, uint16_t port, std::string& error) {
+    connection_ = std::make_unique<Connection>();
+    if (!connection_->connect_to(host, port, error)) return false;
+    return start_after_connect(error);
+}
+
+bool Session::start_after_connect(std::string& error) {
+    if (!input_platform_ || !clipboard_platform_) { error = "platform adapter unavailable"; return false; }
+    input_router_ = std::make_unique<InputRouter>(*input_platform_);
+    input_router_->set_edge_config(config_.edge);
+    input_router_->set_remote_target(config_.role == SessionConfig::Role::target);
+    input_router_->set_send_handler([this](const InputEvent& event, std::string& send_error) {
+        return connection_ && connection_->send(make_input_frame(event), send_error);
+    });
+    input_router_->set_mode_handler([this](ControlMode mode) {
+        if (config_.role == SessionConfig::Role::target && mode == ControlMode::local && connection_) {
+            std::string error;
+            ByteWriter writer;
+            connection_->send({MessageType::cursor_leave, writer.data()}, error);
+        }
+    });
+    input_router_->set_leave_handler([this] {
+        if (!connection_) return;
+        std::string error;
+        connection_->send({MessageType::cursor_leave, {}}, error);
+    });
+    if (!input_router_->start(error)) return false;
+
+    clipboard_sync_ = std::make_unique<ClipboardSync>(*clipboard_platform_, *connection_);
+    if (config_.allow_clipboard && !clipboard_sync_->start(error)) return false;
+
+    Hello hello;
+    hello.device_id = config_.device_id;
+    hello.display_name = config_.display_name;
+    hello.platform =
+#ifdef _WIN32
+        Platform::windows;
+#else
+        Platform::macos;
+#endif
+    hello.pairing_id = config_.device_id;
+    hello.auth_proof = auth_proof();
+    hello.screens = input_platform_->screens();
+    if (!connection_->send(make_hello_frame(hello), error)) return false;
+    connection_->run([this](const Frame& frame) { handle_frame(frame); },
+                     [this](const std::string& message) { handle_error(message); });
+    if (config_.role == SessionConfig::Role::target) input_router_->set_mode(ControlMode::remote);
+    return true;
+}
+
+void Session::stop() {
+    if (input_router_) {
+        input_router_->release_remote_keys();
+        input_router_->stop();
+    }
+    if (clipboard_sync_) clipboard_sync_->stop();
+    if (connection_) connection_->close();
+}
+
+ControlMode Session::mode() const { return input_router_ ? input_router_->mode() : ControlMode::local; }
+
+void Session::handle_frame(const Frame& frame) {
+    std::string error;
+    switch (frame.type) {
+        case MessageType::hello: {
+            Hello peer;
+            if (!parse_hello_frame(frame, peer, error) ||
+                peer.auth_proof != hmac_hex(config_.pairing_secret, peer.device_id + ":lan-kvm-v1")) {
+                handle_error("peer authentication failed");
+                if (connection_) connection_->close();
+                return;
+            }
+            connection_->send(make_hello_frame(peer, MessageType::hello_ack), error);
+            break;
+        }
+        case MessageType::hello_ack:
+            break;
+        case MessageType::input_event: {
+            InputEvent event;
+            if (parse_input_frame(frame, event, error) && input_router_) input_router_->handle_remote(event, error);
+            break;
+        }
+        case MessageType::cursor_leave:
+            if (input_router_) {
+                input_router_->set_mode(ControlMode::local);
+                const auto screens = input_platform_->screens();
+                for (const auto& screen : screens) {
+                    if (screen.primary) {
+                        input_platform_->move_cursor_to(screen.x + screen.width - 4, screen.y + screen.height / 2);
+                        break;
+                    }
+                }
+            }
+            break;
+        case MessageType::input_release_all:
+            if (input_router_) input_router_->release_remote_keys();
+            break;
+        case MessageType::clipboard_offer: {
+            ClipboardOffer offer;
+            if (clipboard_sync_ && parse_clipboard_offer_frame(frame, offer, error)) clipboard_sync_->handle_offer(offer);
+            break;
+        }
+        case MessageType::clipboard_chunk: {
+            ClipboardChunk chunk;
+            if (clipboard_sync_ && parse_clipboard_chunk_frame(frame, chunk, error)) clipboard_sync_->handle_chunk(chunk);
+            break;
+        }
+        case MessageType::clipboard_complete: {
+            ByteReader reader(frame.payload);
+            uint64_t id = 0;
+            if (clipboard_sync_ && reader.u64(id)) clipboard_sync_->handle_complete(id);
+            break;
+        }
+        case MessageType::ping:
+            connection_->send({MessageType::pong, {}}, error);
+            break;
+        default:
+            break;
+    }
+}
+
+void Session::handle_error(const std::string&) {
+    send_release_all();
+    if (input_router_) {
+        input_router_->release_remote_keys();
+        input_router_->set_mode(ControlMode::local);
+    }
+}
+
+std::string Session::auth_proof() const {
+    return hmac_hex(config_.pairing_secret, config_.device_id + ":lan-kvm-v1");
+}
+
+void Session::send_release_all() {
+    if (!connection_ || !connection_->connected()) return;
+    std::string error;
+    connection_->send({MessageType::input_release_all, {}}, error);
+}
+
+} // namespace lan_kvm
