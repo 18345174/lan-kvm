@@ -17,11 +17,11 @@
 namespace lan_kvm {
 
 namespace {
-void close_socket(int socket_fd) {
+void close_socket(uintptr_t socket_fd) {
 #ifdef _WIN32
     closesocket(static_cast<SOCKET>(socket_fd));
 #else
-    close(socket_fd);
+    close(static_cast<int>(socket_fd));
 #endif
 }
 }
@@ -119,17 +119,27 @@ void AppController::discovery_loop() {
 
 void AppController::listen_loop() {
     std::string error;
-    const int listener = create_listener(settings_.port, error);
-    if (listener < 0) { set_state(AppState::error, error); return; }
+    const uintptr_t listener = create_listener(settings_.port, error);
+    if (listener == 0) { set_state(AppState::error, error); return; }
+    const auto native_listener = static_cast<decltype(::socket(AF_INET, SOCK_STREAM, 0))>(listener);
     while (!stop_requested_.load()) {
         fd_set readable;
         FD_ZERO(&readable);
-        FD_SET(listener, &readable);
+        FD_SET(native_listener, &readable);
         timeval timeout{0, 250000};
-        const int ready = select(listener + 1, &readable, nullptr, nullptr, &timeout);
+        const int ready =
+#ifdef _WIN32
+            select(0, &readable, nullptr, nullptr, &timeout);
+#else
+            select(native_listener + 1, &readable, nullptr, nullptr, &timeout);
+#endif
         if (ready <= 0) continue;
-        const int accepted = static_cast<int>(accept(listener, nullptr, nullptr));
+        const auto accepted = accept(native_listener, nullptr, nullptr);
+#ifdef _WIN32
+        if (accepted == INVALID_SOCKET) continue;
+#else
         if (accepted < 0) continue;
+#endif
         close_socket(listener);
         session_ = std::make_unique<Session>(settings_.to_session_config());
         set_state(AppState::connecting, "正在验证连接");
@@ -183,9 +193,13 @@ void AppController::set_state(AppState state, std::string message) {
     if (handler) handler(state, callback_message);
 }
 
-int AppController::create_listener(uint16_t port, std::string& error) {
-    const int socket_fd = static_cast<int>(::socket(AF_INET, SOCK_STREAM, 0));
-    if (socket_fd < 0) { error = "无法创建监听端口"; return -1; }
+uintptr_t AppController::create_listener(uint16_t port, std::string& error) {
+    const auto socket_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+#ifdef _WIN32
+    if (socket_fd == INVALID_SOCKET) { error = "无法创建监听端口"; return 0; }
+#else
+    if (socket_fd < 0) { error = "无法创建监听端口"; return 0; }
+#endif
     int reuse = 1;
     setsockopt(socket_fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
     sockaddr_in address{};
@@ -197,7 +211,7 @@ int AppController::create_listener(uint16_t port, std::string& error) {
         error = "无法监听 TCP 端口 " + std::to_string(port);
         return -1;
     }
-    return socket_fd;
+    return static_cast<uintptr_t>(socket_fd);
 }
 
 } // namespace lan_kvm

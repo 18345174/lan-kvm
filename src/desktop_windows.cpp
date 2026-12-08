@@ -49,8 +49,8 @@ public:
         klass.hInstance = instance;
         klass.lpfnWndProc = &window_proc;
         klass.lpszClassName = L"LanKvmDesktopWindow";
-        klass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        klass.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        klass.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+        klass.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
         RegisterClassW(&klass);
         window_ = CreateWindowExW(0, klass.lpszClassName, L"LAN KVM 设置",
                                   WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
@@ -162,20 +162,20 @@ private:
         SetWindowTextW(secret_, widen(settings_.pairing_secret).c_str());
         SetWindowTextW(peer_address_, widen(settings_.peer_address).c_str());
         SetWindowTextW(port_, widen(std::to_string(settings_.port)).c_str());
-        Button_SetCheck(auto_discover_, settings_.auto_discover ? BST_CHECKED : BST_UNCHECKED);
-        Button_SetCheck(auto_connect_, settings_.auto_connect ? BST_CHECKED : BST_UNCHECKED);
-        Button_SetCheck(edge_switching_, settings_.edge_switching ? BST_CHECKED : BST_UNCHECKED);
-        Button_SetCheck(clipboard_sync_, settings_.clipboard_sync ? BST_CHECKED : BST_UNCHECKED);
+        SendMessageW(auto_discover_, BM_SETCHECK, settings_.auto_discover ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(auto_connect_, BM_SETCHECK, settings_.auto_connect ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(edge_switching_, BM_SETCHECK, settings_.edge_switching ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(clipboard_sync_, BM_SETCHECK, settings_.clipboard_sync ? BST_CHECKED : BST_UNCHECKED, 0);
     }
 
     void save_and_apply() {
         settings_.role = SendMessageW(role_, CB_GETCURSEL, 0, 0) == 1 ? lan_kvm::SessionConfig::Role::target : lan_kvm::SessionConfig::Role::controller;
         settings_.device_name = narrow(device_name_); settings_.pairing_secret = narrow(secret_); settings_.peer_address = narrow(peer_address_);
         settings_.port = static_cast<uint16_t>(_wtoi(widen(narrow(port_)).c_str()));
-        settings_.auto_discover = Button_GetCheck(auto_discover_) == BST_CHECKED;
-        settings_.auto_connect = Button_GetCheck(auto_connect_) == BST_CHECKED;
-        settings_.edge_switching = Button_GetCheck(edge_switching_) == BST_CHECKED;
-        settings_.clipboard_sync = Button_GetCheck(clipboard_sync_) == BST_CHECKED;
+        settings_.auto_discover = SendMessageW(auto_discover_, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        settings_.auto_connect = SendMessageW(auto_connect_, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        settings_.edge_switching = SendMessageW(edge_switching_, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        settings_.clipboard_sync = SendMessageW(clipboard_sync_, BM_GETCHECK, 0, 0) == BST_CHECKED;
         std::string error;
         if (!settings_.save(error)) { set_status("保存失败: " + error); return; }
         if (controller_) controller_->apply_settings(settings_);
@@ -185,7 +185,7 @@ private:
     void set_status(const std::string& message) { SetWindowTextW(status_, widen(message).c_str()); }
 
     void add_tray_icon() {
-        tray_.cbSize = sizeof(tray_); tray_.hWnd = window_; tray_.uID = 1; tray_.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP; tray_.uCallbackMessage = kTrayMessage; tray_.hIcon = LoadIconW(nullptr, IDI_APPLICATION); wcscpy_s(tray_.szTip, L"LAN KVM"); Shell_NotifyIconW(NIM_ADD, &tray_);
+        tray_.cbSize = sizeof(tray_); tray_.hWnd = window_; tray_.uID = 1; tray_.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP; tray_.uCallbackMessage = kTrayMessage; tray_.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512)); wcscpy_s(tray_.szTip, L"LAN KVM"); Shell_NotifyIconW(NIM_ADD, &tray_);
     }
     void remove_tray_icon() { Shell_NotifyIconW(NIM_DELETE, &tray_); }
     void show_tray_menu() {

@@ -33,7 +33,7 @@ private:
     uint16_t agent_port_ = 0;
     Hello hello_;
     PeerHandler handler_;
-    int socket_ = -1;
+    uintptr_t socket_ = 0;
     std::atomic<bool> running_{false};
     std::thread thread_;
 };

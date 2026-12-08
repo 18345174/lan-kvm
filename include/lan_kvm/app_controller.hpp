@@ -49,7 +49,7 @@ private:
     void connect_to_peer(DiscoveredPeer peer);
     void on_peer(const DiscoveredPeer& peer);
     void set_state(AppState state, std::string message);
-    static int create_listener(uint16_t port, std::string& error);
+    static uintptr_t create_listener(uint16_t port, std::string& error);
 
     mutable std::mutex mutex_;
     AppSettings settings_;

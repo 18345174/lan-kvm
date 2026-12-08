@@ -20,6 +20,14 @@
 namespace lan_kvm {
 
 namespace {
+#ifdef _WIN32
+using DiscoverySocket = SOCKET;
+constexpr DiscoverySocket kInvalidDiscoverySocket = INVALID_SOCKET;
+#else
+using DiscoverySocket = int;
+constexpr DiscoverySocket kInvalidDiscoverySocket = -1;
+#endif
+
 constexpr uint16_t kDiscoveryPort = 24801;
 constexpr uint32_t kDiscoveryMagic = 0x4C4B4443; // LKDC
 constexpr uint8_t kAnnounce = 1;
@@ -44,22 +52,24 @@ bool Discovery::start(uint16_t agent_port, const Hello& hello, PeerHandler handl
     WSADATA data{};
     WSAStartup(MAKEWORD(2, 2), &data);
 #endif
-    socket_ = static_cast<int>(::socket(AF_INET, SOCK_DGRAM, 0));
-    if (socket_ < 0) { error = "could not create discovery socket"; return false; }
+    const DiscoverySocket created_socket = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (created_socket == kInvalidDiscoverySocket) { error = "could not create discovery socket"; return false; }
+    socket_ = static_cast<uintptr_t>(created_socket);
+    const DiscoverySocket socket = static_cast<DiscoverySocket>(socket_);
     int reuse = 1;
-    setsockopt(socket_, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+    setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
     sockaddr_in bind_address{};
     bind_address.sin_family = AF_INET;
     bind_address.sin_addr.s_addr = htonl(INADDR_ANY);
     bind_address.sin_port = htons(kDiscoveryPort);
-    if (::bind(socket_, reinterpret_cast<sockaddr*>(&bind_address), sizeof(bind_address)) < 0) {
+    if (::bind(socket, reinterpret_cast<sockaddr*>(&bind_address), sizeof(bind_address)) < 0) {
         error = "could not bind discovery socket";
 #ifdef _WIN32
-        closesocket(socket_);
+        closesocket(socket);
 #else
-        close(socket_);
+        close(socket);
 #endif
-        socket_ = -1;
+        socket_ = 0;
         return false;
     }
     running_.store(true);
@@ -71,12 +81,12 @@ bool Discovery::start(uint16_t agent_port, const Hello& hello, PeerHandler handl
 void Discovery::stop() {
     if (!running_.exchange(false)) return;
 #ifdef _WIN32
-    closesocket(socket_);
+    closesocket(static_cast<DiscoverySocket>(socket_));
 #else
-    shutdown(socket_, SHUT_RDWR);
-    close(socket_);
+    shutdown(static_cast<DiscoverySocket>(socket_), SHUT_RDWR);
+    close(static_cast<DiscoverySocket>(socket_));
 #endif
-    socket_ = -1;
+    socket_ = 0;
     if (thread_.joinable()) thread_.join();
 }
 
@@ -92,8 +102,9 @@ void Discovery::announce() {
     target.sin_port = htons(kDiscoveryPort);
     target.sin_addr.s_addr = htonl(INADDR_BROADCAST);
     int enabled = 1;
-    setsockopt(socket_, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&enabled), sizeof(enabled));
-    ::sendto(socket_, reinterpret_cast<const char*>(payload.data()), static_cast<int>(payload.size()), 0,
+    const DiscoverySocket socket = static_cast<DiscoverySocket>(socket_);
+    setsockopt(socket, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&enabled), sizeof(enabled));
+    ::sendto(socket, reinterpret_cast<const char*>(payload.data()), static_cast<int>(payload.size()), 0,
              reinterpret_cast<sockaddr*>(&target), sizeof(target));
 }
 
@@ -106,7 +117,8 @@ void Discovery::loop() {
 #else
         socklen_t source_length = sizeof(source);
 #endif
-        const int received = ::recvfrom(socket_, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0,
+        const DiscoverySocket socket = static_cast<DiscoverySocket>(socket_);
+        const int received = ::recvfrom(socket, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0,
                                         reinterpret_cast<sockaddr*>(&source), &source_length);
         if (received <= 0 || !running_.load()) continue;
         ByteReader reader(std::span<const uint8_t>(buffer.data(), static_cast<size_t>(received)));

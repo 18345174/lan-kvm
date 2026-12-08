@@ -13,6 +13,17 @@
 
 namespace lan_kvm {
 
+// MinGW's shellapi headers do not expose DROPFILES in every header mode.
+// CF_HDROP uses this stable Win32 memory layout.
+#pragma pack(push, 1)
+struct ClipboardDropFiles {
+    DWORD file_list_offset;
+    POINT drop_point;
+    BOOL non_client_area;
+    BOOL wide_chars;
+};
+#pragma pack(pop)
+
 class WindowsClipboardPlatform final : public ClipboardPlatform {
 public:
     ~WindowsClipboardPlatform() override { stop(); }
@@ -114,12 +125,12 @@ public:
                 paths[old_size + chars] = L'\0'; begin = end + 1;
             }
             paths.push_back(L'\0');
-            const size_t bytes = sizeof(DROPFILES) + paths.size() * sizeof(wchar_t);
+            const size_t bytes = sizeof(ClipboardDropFiles) + paths.size() * sizeof(wchar_t);
             HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
             if (!memory) { CloseClipboard(); error = "clipboard allocation failed"; return false; }
-            auto* drop = static_cast<DROPFILES*>(GlobalLock(memory));
-            drop->pFiles = sizeof(DROPFILES); drop->fWide = TRUE;
-            memcpy(reinterpret_cast<uint8_t*>(drop) + sizeof(DROPFILES), paths.data(), paths.size() * sizeof(wchar_t));
+            auto* drop = static_cast<ClipboardDropFiles*>(GlobalLock(memory));
+            drop->file_list_offset = sizeof(ClipboardDropFiles); drop->wide_chars = TRUE;
+            memcpy(reinterpret_cast<uint8_t*>(drop) + sizeof(ClipboardDropFiles), paths.data(), paths.size() * sizeof(wchar_t));
             GlobalUnlock(memory); SetClipboardData(format, memory);
         } else {
             HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, data.size());
