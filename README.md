@@ -99,7 +99,7 @@ From ordinary PowerShell, the same build can be started with:
 .\build-windows-msys2.ps1
 ```
 
-This route uses MinGW-w64 and does not require Visual Studio 2022. The build script copies the OpenSSL and MinGW runtime DLLs beside the generated executables when they are present. Keep those DLLs in the same directory when moving the application to another Windows computer.
+This route uses MinGW-w64 and does not require Visual Studio 2022. The build script detects the installed MSYS2 OpenSSL ABI suffix and copies the matching OpenSSL and MinGW runtime DLLs beside the generated executables. Keep those DLLs in the same directory when moving the application to another Windows computer.
 
 ## Run
 

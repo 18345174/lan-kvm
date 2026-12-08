@@ -29,16 +29,21 @@ agent_app="$build_dir/lan-kvm-agent.exe"
 [[ -f "$desktop_app" ]] || { echo "Missing $desktop_app" >&2; exit 1; }
 [[ -f "$agent_app" ]] || { echo "Missing $agent_app" >&2; exit 1; }
 
-for dll in \
-    /ucrt64/bin/libcrypto-3-x64.dll \
-    /ucrt64/bin/libssl-3-x64.dll \
-    /ucrt64/bin/libgcc_s_seh-1.dll \
-    /ucrt64/bin/libstdc++-6.dll \
-    /ucrt64/bin/libwinpthread-1.dll; do
-    if [[ -f "$dll" ]]; then
-        cp -f "$dll" "$build_dir/"
-    fi
-done
+# Copy the runtime DLLs next to the executables. The OpenSSL ABI suffix can
+# change between MSYS2 package updates (for example, -3-x64 and -4-x64).
+shopt -s nullglob
+runtime_dlls=(
+    /ucrt64/bin/libcrypto-*-x64.dll
+    /ucrt64/bin/libssl-*-x64.dll
+    /ucrt64/bin/libgcc_s_seh-1.dll
+    /ucrt64/bin/libstdc++-6.dll
+    /ucrt64/bin/libwinpthread-1.dll
+)
+if (( ${#runtime_dlls[@]} == 0 )); then
+    echo "Could not find MSYS2 runtime DLLs under /ucrt64/bin" >&2
+    exit 1
+fi
+cp -f "${runtime_dlls[@]}" "$build_dir/"
 
 echo "Windows desktop app: $desktop_app"
 echo "Command-line agent:  $agent_app"
