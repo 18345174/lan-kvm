@@ -65,7 +65,21 @@ bool Session::start_after_connect(std::string& error) {
         }
     });
     input_router_->set_enter_handler([this](std::string& send_error) {
-        return connection_ && connection_->send({MessageType::cursor_enter, {}}, send_error);
+        if (!connection_ || !connection_->send({MessageType::cursor_enter, {}}, send_error)) return false;
+        if (config_.role == SessionConfig::Role::controller && input_platform_) {
+            const auto screens = input_platform_->screens();
+            for (const auto& screen : screens) {
+                if (screen.primary) {
+                    input_platform_->move_cursor_to(
+                        screen.x + screen.width / 2,
+                        screen.y + screen.height / 2);
+                    input_platform_->set_cursor_captured(true);
+                    input_platform_->set_cursor_visible(false);
+                    break;
+                }
+            }
+        }
+        return true;
     });
     input_router_->set_leave_handler([this] {
         if (!connection_) return;
@@ -97,6 +111,10 @@ bool Session::start_after_connect(std::string& error) {
 }
 
 void Session::stop() {
+    if (input_platform_) {
+        input_platform_->set_cursor_captured(false);
+        input_platform_->set_cursor_visible(true);
+    }
     if (input_router_) {
         input_router_->release_remote_keys();
         input_router_->stop();
@@ -145,6 +163,8 @@ void Session::handle_frame(const Frame& frame) {
         case MessageType::cursor_leave:
             if (input_router_) {
                 input_router_->set_mode(ControlMode::local);
+                input_platform_->set_cursor_captured(false);
+                input_platform_->set_cursor_visible(true);
                 const auto screens = input_platform_->screens();
                 for (const auto& screen : screens) {
                     if (screen.primary) {

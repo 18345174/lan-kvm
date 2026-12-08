@@ -19,6 +19,8 @@ public:
     virtual void stop() = 0;
     virtual bool inject(const InputEvent& event, std::string& error) = 0;
     virtual void move_cursor_to(int32_t x, int32_t y) = 0;
+    virtual void set_cursor_visible(bool visible) = 0;
+    virtual void set_cursor_captured(bool captured) = 0;
     virtual void release_all() = 0;
     virtual std::vector<ScreenInfo> screens() const = 0;
 };

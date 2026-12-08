@@ -84,6 +84,10 @@ public:
 
     void move_cursor_to(int32_t x, int32_t y) override { SetCursorPos(x, y); }
 
+    void set_cursor_visible(bool visible) override { ShowCursor(visible ? TRUE : FALSE); }
+
+    void set_cursor_captured(bool captured) override { (void)captured; }
+
     void release_all() override {
         std::lock_guard lock(mutex_);
         for (WORD key : pressed_) {
