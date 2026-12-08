@@ -89,8 +89,27 @@ int main() {
     boundary.x = 0;
     boundary.y = 540;
     boundary.dx = 0;
+    boundary.injected = true;
     assert(platform.emit(boundary));
     assert(left_edge_seen);
+    assert(router.mode() == ControlMode::local);
+
+    router.set_mode(ControlMode::remote);
+    InputEvent injected_remote_move;
+    injected_remote_move.kind = InputKind::mouse_move;
+    injected_remote_move.x = 960;
+    injected_remote_move.y = 540;
+    injected_remote_move.injected = true;
+    assert(!platform.emit(injected_remote_move));
+    assert(router.mode() == ControlMode::remote);
+
+    InputEvent emergency;
+    emergency.kind = InputKind::key_down;
+    emergency.key = 0x1B;
+    emergency.source_platform = Platform::windows;
+    emergency.modifiers = modifier_control | modifier_alt;
+    emergency.injected = false;
+    assert(platform.emit(emergency));
     assert(router.mode() == ControlMode::local);
 
     assert(mac_keycode_to_windows_vk(18) == '1');

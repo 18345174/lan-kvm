@@ -50,6 +50,21 @@ bool InputRouter::start(std::string& error) {
             handle_local(event);
             return false;
         }
+        if (event.injected && !remote_target_) return false;
+        const bool escape_key = (event.source_platform == Platform::macos && event.key == 53) ||
+                                (event.source_platform == Platform::windows && event.key == 0x1B);
+        const bool emergency_leave = !event.injected && event.kind == InputKind::key_down &&
+                                     escape_key &&
+                                     (event.modifiers & modifier_alt) != 0 &&
+                                     ((event.modifiers & modifier_control) != 0 ||
+                                      (event.modifiers & modifier_command) != 0);
+        if (emergency_leave) {
+            if (leave_handler_) leave_handler_();
+            mode_ = ControlMode::local;
+            edge_armed_ = false;
+            if (mode_handler_) mode_handler_(mode_);
+            return true;
+        }
         if (remote_target_) {
             if (should_leave(event)) {
                 if (leave_handler_) leave_handler_();
@@ -58,6 +73,9 @@ bool InputRouter::start(std::string& error) {
                 if (mode_handler_) mode_handler_(mode_);
                 return true;
             }
+            // SendInput-generated events must reach the Windows desktop. The
+            // target hook only consumes physical local input while remote.
+            if (event.injected) return false;
             return true;
         }
         handle_remote_local_event(event);

@@ -71,18 +71,27 @@ bool Session::start_after_connect(std::string& error) {
     input_router_->set_edge_config(config_.edge);
     input_router_->set_remote_target(config_.role == SessionConfig::Role::target);
     input_router_->set_send_handler([this](const InputEvent& event, std::string& send_error) {
-        return connection_ && connection_->send(make_input_frame(event), send_error);
+        return connection_ && connection_->send_async(make_input_frame(event), send_error);
     });
     input_router_->set_mode_handler([this](ControlMode mode) {
-        if (config_.role == SessionConfig::Role::target && mode == ControlMode::local && connection_) {
-            std::string error;
-            ByteWriter writer;
-            connection_->send({MessageType::cursor_leave, writer.data()}, error);
+        if (mode != ControlMode::local || !input_platform_) return;
+        input_platform_->set_cursor_captured(false);
+        input_platform_->set_cursor_visible(true);
+        if (config_.role == SessionConfig::Role::controller) {
+            const auto screens = input_platform_->screens();
+            for (const auto& screen : screens) {
+                if (screen.primary) {
+                    input_platform_->move_cursor_to(
+                        screen.x + screen.width - 4,
+                        screen.y + screen.height / 2);
+                    break;
+                }
+            }
         }
     });
     input_router_->set_enter_handler([this](std::string& send_error) {
         session_log("controller sending cursor_enter");
-        if (!connection_ || !connection_->send({MessageType::cursor_enter, {}}, send_error)) return false;
+        if (!connection_ || !connection_->send_async({MessageType::cursor_enter, {}}, send_error)) return false;
         if (config_.role == SessionConfig::Role::controller && input_platform_) {
             const auto screens = input_platform_->screens();
             for (const auto& screen : screens) {
@@ -101,7 +110,7 @@ bool Session::start_after_connect(std::string& error) {
     input_router_->set_leave_handler([this] {
         if (!connection_) return;
         std::string error;
-        connection_->send({MessageType::cursor_leave, {}}, error);
+        connection_->send_async({MessageType::cursor_leave, {}}, error);
     });
     if (!input_router_->start(error)) {
         session_log("input platform start failed: %s", error.c_str());
@@ -135,6 +144,13 @@ bool Session::start_after_connect(std::string& error) {
 }
 
 void Session::stop() {
+    if (connection_ && connection_->connected()) {
+        std::string error;
+        // Send the handoff back before closing. This lets the peer restore its
+        // local cursor even when the target user clicks Disconnect.
+        connection_->send_control({MessageType::cursor_leave, {}}, error);
+        connection_->send_control({MessageType::input_release_all, {}}, error);
+    }
     if (input_platform_) {
         input_platform_->set_cursor_captured(false);
         input_platform_->set_cursor_visible(true);
@@ -186,18 +202,7 @@ void Session::handle_frame(const Frame& frame) {
             break;
         }
         case MessageType::cursor_leave:
-            if (input_router_) {
-                input_router_->set_mode(ControlMode::local);
-                input_platform_->set_cursor_captured(false);
-                input_platform_->set_cursor_visible(true);
-                const auto screens = input_platform_->screens();
-                for (const auto& screen : screens) {
-                    if (screen.primary) {
-                        input_platform_->move_cursor_to(screen.x + screen.width - 4, screen.y + screen.height / 2);
-                        break;
-                    }
-                }
-            }
+            if (input_router_) input_router_->set_mode(ControlMode::local);
             break;
         case MessageType::input_release_all:
             if (input_router_) input_router_->release_remote_keys();

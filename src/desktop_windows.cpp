@@ -70,7 +70,7 @@ public:
         });
         if (!settings_.pairing_secret.empty()) {
             std::string error;
-            if (!controller_->start(error)) set_status("启动失败: " + error);
+            if (!controller_->start(error)) set_status("启动失败: " + error, lan_kvm::AppState::error);
         }
         ShowWindow(window_, SW_SHOW);
         UpdateWindow(window_);
@@ -101,13 +101,14 @@ private:
 
     LRESULT handle_message(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
         if (message == WM_COMMAND && LOWORD(wparam) == kTrayOpen) { ShowWindow(window, SW_SHOW); SetForegroundWindow(window); return 0; }
-        if (message == WM_COMMAND && LOWORD(wparam) == kTrayConnect) { save_and_apply(); return 0; }
+        if (message == WM_COMMAND && LOWORD(wparam) == kTrayConnect) { save_and_connect(); return 0; }
         if (message == WM_COMMAND && LOWORD(wparam) == kTrayDisconnect) { if (controller_) controller_->disconnect(); return 0; }
         if (message == WM_COMMAND && LOWORD(wparam) == kTrayQuit) { DestroyWindow(window); return 0; }
-        if (message == WM_COMMAND && LOWORD(wparam) == 2001) { save_and_apply(); return 0; }
+        if (message == WM_COMMAND && LOWORD(wparam) == 2001) { save_and_connect(); return 0; }
+        if (message == WM_COMMAND && LOWORD(wparam) == 2002) { if (controller_) controller_->disconnect(); return 0; }
         if (message == kStateMessage) {
             auto* payload = reinterpret_cast<StatePayload*>(lparam);
-            set_status(payload->message);
+            set_status(payload->message, payload->state);
             delete payload;
             return 0;
         }
@@ -151,8 +152,10 @@ private:
         auto_connect_ = add_check(L"发现后自动连接", 150, 274);
         edge_switching_ = add_check(L"启用屏幕边缘切换", 150, 304);
         clipboard_sync_ = add_check(L"同步系统剪贴板", 150, 334);
-        status_ = CreateWindowW(L"STATIC", L"未启动", WS_CHILD | WS_VISIBLE, 28, 390, 310, 24, window_, nullptr, instance_, nullptr);
-        save_ = CreateWindowW(L"BUTTON", L"保存并启动", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 360, 384, 100, 30, window_, reinterpret_cast<HMENU>(2001), instance_, nullptr);
+        status_ = CreateWindowW(L"STATIC", L"未启动", WS_CHILD | WS_VISIBLE, 28, 390, 245, 24, window_, nullptr, instance_, nullptr);
+        connect_ = CreateWindowW(L"BUTTON", L"连接", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 285, 384, 95, 30, window_, reinterpret_cast<HMENU>(2001), instance_, nullptr);
+        disconnect_ = CreateWindowW(L"BUTTON", L"断开连接", WS_CHILD | WS_VISIBLE, 390, 384, 105, 30, window_, reinterpret_cast<HMENU>(2002), instance_, nullptr);
+        EnableWindow(disconnect_, FALSE);
     }
 
     void load_settings() {
@@ -168,7 +171,7 @@ private:
         SendMessageW(clipboard_sync_, BM_SETCHECK, settings_.clipboard_sync ? BST_CHECKED : BST_UNCHECKED, 0);
     }
 
-    void save_and_apply() {
+    void save_and_connect() {
         settings_.role = SendMessageW(role_, CB_GETCURSEL, 0, 0) == 1 ? lan_kvm::SessionConfig::Role::target : lan_kvm::SessionConfig::Role::controller;
         settings_.device_name = narrow(device_name_); settings_.pairing_secret = narrow(secret_); settings_.peer_address = narrow(peer_address_);
         settings_.port = static_cast<uint16_t>(_wtoi(widen(narrow(port_)).c_str()));
@@ -177,22 +180,25 @@ private:
         settings_.edge_switching = SendMessageW(edge_switching_, BM_GETCHECK, 0, 0) == BST_CHECKED;
         settings_.clipboard_sync = SendMessageW(clipboard_sync_, BM_GETCHECK, 0, 0) == BST_CHECKED;
         std::string error;
-        if (!settings_.save(error)) { set_status("保存失败: " + error); return; }
-        if (controller_) controller_->apply_settings(settings_);
+        if (!settings_.save(error)) { set_status("保存失败: " + error, lan_kvm::AppState::error); return; }
         if (settings_.pairing_secret.empty()) {
-            set_status("请输入配对密钥");
+            set_status("请输入配对密钥", lan_kvm::AppState::stopped);
             return;
         }
-        if (controller_ && controller_->state() == lan_kvm::AppState::stopped) {
-            if (!controller_->start(error)) {
-                set_status("启动失败: " + error);
-                return;
-            }
+        if (controller_) controller_->disconnect();
+        if (controller_) controller_->apply_settings(settings_);
+        if (controller_ && !controller_->start(error)) {
+            set_status("启动失败: " + error, lan_kvm::AppState::error);
+            return;
         }
-        set_status("已启动，等待 Mac 控制端连接");
+        if (settings_.role == lan_kvm::SessionConfig::Role::controller && !settings_.auto_connect) controller_->connect_now();
     }
 
-    void set_status(const std::string& message) { SetWindowTextW(status_, widen(message).c_str()); }
+    void set_status(const std::string& message, lan_kvm::AppState state = lan_kvm::AppState::stopped) {
+        SetWindowTextW(status_, widen(message).c_str());
+        EnableWindow(connect_, state != lan_kvm::AppState::connected && state != lan_kvm::AppState::connecting);
+        EnableWindow(disconnect_, state != lan_kvm::AppState::stopped);
+    }
 
     void add_tray_icon() {
         tray_.cbSize = sizeof(tray_); tray_.hWnd = window_; tray_.uID = 1; tray_.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP; tray_.uCallbackMessage = kTrayMessage; tray_.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512)); wcscpy_s(tray_.szTip, L"LAN KVM"); Shell_NotifyIconW(NIM_ADD, &tray_);
@@ -200,14 +206,14 @@ private:
     void remove_tray_icon() { Shell_NotifyIconW(NIM_DELETE, &tray_); }
     void show_tray_menu() {
         HMENU menu = CreatePopupMenu();
-        AppendMenuW(menu, MF_STRING, kTrayOpen, L"打开设置"); AppendMenuW(menu, MF_STRING, kTrayConnect, L"保存并连接"); AppendMenuW(menu, MF_STRING, kTrayDisconnect, L"断开"); AppendMenuW(menu, MF_SEPARATOR, 0, nullptr); AppendMenuW(menu, MF_STRING, kTrayQuit, L"退出");
+        AppendMenuW(menu, MF_STRING, kTrayOpen, L"打开设置"); AppendMenuW(menu, MF_STRING, kTrayConnect, L"保存并连接"); AppendMenuW(menu, MF_STRING, kTrayDisconnect, L"断开连接"); AppendMenuW(menu, MF_SEPARATOR, 0, nullptr); AppendMenuW(menu, MF_STRING, kTrayQuit, L"退出");
         POINT point; GetCursorPos(&point); SetForegroundWindow(window_); TrackPopupMenu(menu, TPM_RIGHTBUTTON, point.x, point.y, 0, window_, nullptr); DestroyMenu(menu);
     }
 
     HINSTANCE instance_ = nullptr;
     HWND window_ = nullptr;
     HWND role_ = nullptr, device_name_ = nullptr, secret_ = nullptr, peer_address_ = nullptr, port_ = nullptr;
-    HWND auto_discover_ = nullptr, auto_connect_ = nullptr, edge_switching_ = nullptr, clipboard_sync_ = nullptr, status_ = nullptr, save_ = nullptr;
+    HWND auto_discover_ = nullptr, auto_connect_ = nullptr, edge_switching_ = nullptr, clipboard_sync_ = nullptr, status_ = nullptr, connect_ = nullptr, disconnect_ = nullptr;
     NOTIFYICONDATAW tray_{};
     lan_kvm::AppSettings settings_;
     std::unique_ptr<lan_kvm::AppController> controller_;

@@ -37,7 +37,8 @@ std::string std_string(NSString* value) {
     NSButton* edge_switching_;
     NSButton* clipboard_sync_;
     NSTextField* status_;
-    NSButton* save_button_;
+    NSButton* connect_button_;
+    NSButton* disconnect_button_;
     std::unique_ptr<AppController> controller_;
     std::vector<DiscoveredPeer> discovered_peers_;
 }
@@ -109,8 +110,9 @@ std::string std_string(NSString* value) {
     auto_connect_ = [self checkbox:@"发现后自动连接" frame:NSMakeRect(150, y, 300, 24)]; [content addSubview:auto_connect_]; y -= 30;
     edge_switching_ = [self checkbox:@"启用屏幕边缘切换" frame:NSMakeRect(150, y, 300, 24)]; [content addSubview:edge_switching_]; y -= 30;
     clipboard_sync_ = [self checkbox:@"同步系统剪贴板" frame:NSMakeRect(150, y, 300, 24)]; [content addSubview:clipboard_sync_]; y -= 40;
-    status_ = [NSTextField labelWithString:@"未启动"]; status_.frame = NSMakeRect(28, y, 330, 24); [content addSubview:status_];
-    save_button_ = [[NSButton alloc] initWithFrame:NSMakeRect(360, y - 4, 100, 30)]; save_button_.title = @"保存并启动"; save_button_.bezelStyle = NSBezelStyleRounded; save_button_.target = self; save_button_.action = @selector(save:); [content addSubview:save_button_];
+    status_ = [NSTextField labelWithString:@"未启动"]; status_.frame = NSMakeRect(28, y, 245, 24); [content addSubview:status_];
+    connect_button_ = [[NSButton alloc] initWithFrame:NSMakeRect(285, y - 4, 95, 30)]; connect_button_.title = @"连接"; connect_button_.bezelStyle = NSBezelStyleRounded; connect_button_.target = self; connect_button_.action = @selector(connect:); [content addSubview:connect_button_];
+    disconnect_button_ = [[NSButton alloc] initWithFrame:NSMakeRect(390, y - 4, 105, 30)]; disconnect_button_.title = @"断开连接"; disconnect_button_.bezelStyle = NSBezelStyleRounded; disconnect_button_.target = self; disconnect_button_.action = @selector(disconnect:); disconnect_button_.enabled = NO; [content addSubview:disconnect_button_];
 }
 
 - (NSButton*)checkbox:(NSString*)title frame:(NSRect)frame {
@@ -147,7 +149,8 @@ std::string std_string(NSString* value) {
 
 - (void)setStatus:(const std::string&)message state:(AppState)state {
     status_.stringValue = ns_string(message);
-    save_button_.title = state == AppState::connected ? @"已连接" : @"保存并启动";
+    connect_button_.enabled = state != AppState::connected && state != AppState::connecting;
+    disconnect_button_.enabled = state != AppState::stopped;
     // Keep the menu bar item static. On newer macOS releases the AppKit status
     // item proxy can be replaced while the menu bar is rebuilding; the window
     // status label is the authoritative connection indicator.
@@ -172,9 +175,7 @@ std::string std_string(NSString* value) {
     [NSApp activateIgnoringOtherApps:YES];
     NSLog(@"LAN KVM: showWindow visible=%@", window_.isVisible ? @"YES" : @"NO");
 }
-- (void)connect:(id)sender { (void)sender; controller_->connect_now(); }
-- (void)disconnect:(id)sender { (void)sender; controller_->disconnect(); }
-- (void)save:(id)sender {
+- (void)connect:(id)sender {
     (void)sender;
     AppSettings settings = controller_->settings();
     settings.device_name = std_string(device_name_.stringValue);
@@ -188,12 +189,16 @@ std::string std_string(NSString* value) {
     settings.clipboard_sync = clipboard_sync_.state == NSControlStateValueOn;
     std::string error;
     if (!settings.save(error)) { [self setStatus:std::string("保存失败: ") + error state:AppState::error]; return; }
+    if (settings.pairing_secret.empty()) { [self setStatus:std::string("请输入配对密钥") state:AppState::stopped]; return; }
+    controller_->disconnect();
     controller_->apply_settings(settings);
-    if (settings.pairing_secret.empty()) { [self setStatus:"请输入配对密钥" state:AppState::stopped]; return; }
-    if (controller_->state() == AppState::stopped) {
-        if (!controller_->start(error)) [self setStatus:std::string("启动失败: ") + error state:AppState::error];
+    if (!controller_->start(error)) {
+        [self setStatus:std::string("启动失败: ") + error state:AppState::error];
+        return;
     }
+    if (settings.role == SessionConfig::Role::controller && !settings.auto_connect) controller_->connect_now();
 }
+- (void)disconnect:(id)sender { (void)sender; controller_->disconnect(); }
 - (void)quit:(id)sender { (void)sender; [NSApp terminate:nil]; }
 - (void)windowWillClose:(NSNotification*)notification { (void)notification; }
 

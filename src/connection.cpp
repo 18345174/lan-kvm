@@ -117,11 +117,68 @@ bool Connection::send(const Frame& frame, std::string& error) {
     return send_all(as_socket(socket_), encoded.data(), encoded.size(), error);
 }
 
+bool Connection::send_async(const Frame& frame, std::string& error) {
+    if (!connected_.load()) { error = "connection is closed"; return false; }
+    auto encoded = FrameCodec::encode(frame);
+    if (encoded.size() > kMaxFrameBytes + 12) { error = "frame is too large"; return false; }
+    constexpr size_t kMaxQueuedBytes = 4 * 1024 * 1024;
+    {
+        std::lock_guard lock(queue_mutex_);
+        if (!connected_.load()) { error = "connection is closed"; return false; }
+        if (queued_bytes_ + encoded.size() > kMaxQueuedBytes) {
+            error = "connection output queue is full";
+            return false;
+        }
+        queued_bytes_ += encoded.size();
+        write_queue_.push_back(std::move(encoded));
+    }
+    queue_condition_.notify_one();
+    return true;
+}
+
+bool Connection::send_control(const Frame& frame, std::string& error) {
+    if (!connected_.load()) { error = "connection is closed"; return false; }
+    auto encoded = FrameCodec::encode(frame);
+    if (encoded.size() > kMaxFrameBytes + 12) { error = "frame is too large"; return false; }
+    {
+        std::lock_guard lock(queue_mutex_);
+        write_queue_.clear();
+        queued_bytes_ = 0;
+    }
+    std::lock_guard write_lock(write_mutex_);
+    if (!connected_.load()) { error = "connection is closed"; return false; }
+    return send_all(as_socket(socket_), encoded.data(), encoded.size(), error);
+}
+
 void Connection::run(FrameHandler on_frame, ErrorHandler on_error) {
     if (reader_thread_.joinable()) reader_thread_.join();
+    writer_thread_ = std::thread([this] { writer_loop(); });
     reader_thread_ = std::thread([this, on_frame = std::move(on_frame), on_error = std::move(on_error)] {
         reader_loop(on_frame, on_error);
     });
+}
+
+void Connection::writer_loop() {
+    while (connected_.load()) {
+        std::vector<uint8_t> encoded;
+        {
+            std::unique_lock lock(queue_mutex_);
+            queue_condition_.wait(lock, [this] {
+                return !connected_.load() || !write_queue_.empty();
+            });
+            if (!connected_.load()) break;
+            encoded = std::move(write_queue_.front());
+            write_queue_.pop_front();
+            queued_bytes_ -= encoded.size();
+        }
+        std::string error;
+        std::lock_guard write_lock(write_mutex_);
+        if (!send_all(as_socket(socket_), encoded.data(), encoded.size(), error)) {
+            connected_.store(false);
+            queue_condition_.notify_all();
+            break;
+        }
+    }
 }
 
 void Connection::reader_loop(FrameHandler on_frame, ErrorHandler on_error) {
@@ -151,6 +208,7 @@ void Connection::reader_loop(FrameHandler on_frame, ErrorHandler on_error) {
 
 void Connection::close() {
     connected_.store(false);
+    queue_condition_.notify_all();
     Socket socket = as_socket(socket_);
     socket_ = 0;
     if (socket != kInvalidSocket && socket != 0) {
@@ -161,6 +219,7 @@ void Connection::close() {
 #endif
         close_socket(socket);
     }
+    if (writer_thread_.joinable() && writer_thread_.get_id() != std::this_thread::get_id()) writer_thread_.join();
     if (reader_thread_.joinable() && reader_thread_.get_id() != std::this_thread::get_id()) reader_thread_.join();
 }
 

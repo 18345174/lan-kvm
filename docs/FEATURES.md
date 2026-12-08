@@ -8,7 +8,7 @@ The target starts in remote mode. Its local pointer and keyboard events are cons
 
 Keyboard input is normalized across platforms: Mac Command is injected as Windows Ctrl, and Windows Ctrl is injected as Mac Command. The ANSI number row, punctuation, function keys, navigation keys, and numeric keypad use platform-specific key-code mappings rather than forwarding one platform's numeric code as the other platform's virtual key.
 
-Injected events are tagged and filtered at the native hook layer. A disconnect or stop calls `release_all()` on the active platform adapter.
+Injected events are tagged at the native hook layer. Windows uses injected mouse events for target-side edge detection while preventing injected keyboard events from becoming local key state. Input frames leave the hook callback through a bounded asynchronous socket queue so a slow LAN peer cannot freeze the system input hook. A disconnect or stop calls `release_all()` on the active platform adapter. `Ctrl+Alt+Esc` on Windows, or `Command+Option+Esc` on macOS, is an emergency return-to-local shortcut.
 
 ## Clipboard contract
 

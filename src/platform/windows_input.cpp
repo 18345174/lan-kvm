@@ -126,26 +126,26 @@ private:
     static LRESULT CALLBACK keyboard_callback(int code, WPARAM message, LPARAM data) {
         if (code < 0 || !instance_) return CallNextHookEx(nullptr, code, message, data);
         const auto* info = reinterpret_cast<const KBDLLHOOKSTRUCT*>(data);
-        if (info->dwExtraInfo == kInjectedTag) return CallNextHookEx(nullptr, code, message, data);
         InputEvent event;
         event.source_platform = Platform::windows;
+        event.injected = info->dwExtraInfo == kInjectedTag;
         event.kind = message == WM_KEYDOWN || message == WM_SYSKEYDOWN ? InputKind::key_down : InputKind::key_up;
         event.key = info->vkCode;
         if (GetKeyState(VK_SHIFT) & 0x8000) event.modifiers |= modifier_shift;
         if (GetKeyState(VK_CONTROL) & 0x8000) event.modifiers |= modifier_control;
         if (GetKeyState(VK_MENU) & 0x8000) event.modifiers |= modifier_alt;
         event.sequence = ++instance_->sequence_;
-        if (event.kind == InputKind::key_down) instance_->pressed_.insert(event.key);
-        if (event.kind == InputKind::key_up) instance_->pressed_.erase(event.key);
+        if (!event.injected && event.kind == InputKind::key_down) instance_->pressed_.insert(event.key);
+        if (!event.injected && event.kind == InputKind::key_up) instance_->pressed_.erase(event.key);
         return instance_->handler_ && instance_->handler_(event) ? 1 : CallNextHookEx(nullptr, code, message, data);
     }
 
     static LRESULT CALLBACK mouse_callback(int code, WPARAM message, LPARAM data) {
         if (code < 0 || !instance_) return CallNextHookEx(nullptr, code, message, data);
         const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
-        if (info->flags & LLMHF_INJECTED) return CallNextHookEx(nullptr, code, message, data);
         InputEvent event;
         event.source_platform = Platform::windows;
+        event.injected = (info->flags & LLMHF_INJECTED) != 0;
         event.x = info->pt.x; event.y = info->pt.y; event.sequence = ++instance_->sequence_;
         if (message == WM_MOUSEMOVE) {
             event.dx = event.x - instance_->last_x_;
