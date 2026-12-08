@@ -25,10 +25,13 @@ public:
         CGEventMask mask = CGEventMaskBit(kCGEventMouseMoved) |
                            CGEventMaskBit(kCGEventLeftMouseDown) |
                            CGEventMaskBit(kCGEventLeftMouseUp) |
+                           CGEventMaskBit(kCGEventLeftMouseDragged) |
                            CGEventMaskBit(kCGEventRightMouseDown) |
                            CGEventMaskBit(kCGEventRightMouseUp) |
+                           CGEventMaskBit(kCGEventRightMouseDragged) |
                            CGEventMaskBit(kCGEventOtherMouseDown) |
                            CGEventMaskBit(kCGEventOtherMouseUp) |
+                           CGEventMaskBit(kCGEventOtherMouseDragged) |
                            CGEventMaskBit(kCGEventScrollWheel) |
                            CGEventMaskBit(kCGEventKeyDown) |
                            CGEventMaskBit(kCGEventKeyUp);
@@ -108,16 +111,21 @@ public:
 
     std::vector<ScreenInfo> screens() const override {
         std::vector<ScreenInfo> result;
-        for (NSScreen* screen in [NSScreen screens]) {
-            NSRect frame = [screen frame];
+        uint32_t display_count = 0;
+        if (CGGetActiveDisplayList(0, nullptr, &display_count) != kCGErrorSuccess) return result;
+        std::vector<CGDirectDisplayID> display_ids(display_count);
+        if (CGGetActiveDisplayList(display_count, display_ids.data(), &display_count) != kCGErrorSuccess) return result;
+        const CGDirectDisplayID primary_id = CGMainDisplayID();
+        for (CGDirectDisplayID display_id : display_ids) {
+            const CGRect frame = CGDisplayBounds(display_id);
             ScreenInfo info;
-            info.id = [[screen localizedName] UTF8String] ?: "display";
+            info.id = "display-" + std::to_string(display_id);
             info.x = static_cast<int32_t>(frame.origin.x);
             info.y = static_cast<int32_t>(frame.origin.y);
             info.width = static_cast<int32_t>(frame.size.width);
             info.height = static_cast<int32_t>(frame.size.height);
-            info.scale = static_cast<float>([screen backingScaleFactor]);
-            info.primary = screen == [NSScreen mainScreen];
+            info.scale = 1.0f;
+            info.primary = display_id == primary_id;
             result.push_back(std::move(info));
         }
         return result;
@@ -149,11 +157,11 @@ private:
 
         switch (type) {
             case kCGEventMouseMoved: converted.kind = InputKind::mouse_move; break;
-            case kCGEventLeftMouseDown: converted.kind = InputKind::mouse_button_down; converted.button = 0; break;
+            case kCGEventLeftMouseDown: case kCGEventLeftMouseDragged: converted.kind = type == kCGEventLeftMouseDragged ? InputKind::mouse_move : InputKind::mouse_button_down; converted.button = 0; break;
             case kCGEventLeftMouseUp: converted.kind = InputKind::mouse_button_up; converted.button = 0; break;
-            case kCGEventRightMouseDown: converted.kind = InputKind::mouse_button_down; converted.button = 1; break;
+            case kCGEventRightMouseDown: case kCGEventRightMouseDragged: converted.kind = type == kCGEventRightMouseDragged ? InputKind::mouse_move : InputKind::mouse_button_down; converted.button = 1; break;
             case kCGEventRightMouseUp: converted.kind = InputKind::mouse_button_up; converted.button = 1; break;
-            case kCGEventOtherMouseDown: converted.kind = InputKind::mouse_button_down; converted.button = CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber); break;
+            case kCGEventOtherMouseDown: case kCGEventOtherMouseDragged: converted.kind = type == kCGEventOtherMouseDragged ? InputKind::mouse_move : InputKind::mouse_button_down; converted.button = CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber); break;
             case kCGEventOtherMouseUp: converted.kind = InputKind::mouse_button_up; converted.button = CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber); break;
             case kCGEventScrollWheel: converted.kind = InputKind::mouse_wheel; converted.wheel_y = CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1); converted.wheel_x = CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2); break;
             case kCGEventKeyDown: converted.kind = InputKind::key_down; converted.key = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode); break;

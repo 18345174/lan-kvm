@@ -9,6 +9,7 @@ InputRouter::InputRouter(InputPlatform& platform) : platform_(platform) {}
 void InputRouter::set_edge_config(EdgeConfig config) { edge_ = config; }
 void InputRouter::set_send_handler(SendHandler handler) { send_ = std::move(handler); }
 void InputRouter::set_mode_handler(ModeHandler handler) { mode_handler_ = std::move(handler); }
+void InputRouter::set_enter_handler(EnterHandler handler) { enter_handler_ = std::move(handler); }
 void InputRouter::set_leave_handler(LeaveHandler handler) { leave_handler_ = std::move(handler); }
 void InputRouter::set_remote_target(bool target) { remote_target_ = target; }
 
@@ -62,6 +63,7 @@ ControlMode InputRouter::mode() const {
 void InputRouter::handle_local(const InputEvent& event) {
     if (edge_.enabled && edge_armed_ && should_enter(event) && send_) {
         std::string error;
+        if (enter_handler_ && !enter_handler_(error)) return;
         if (send_(event, error)) {
             mode_ = ControlMode::remote;
             edge_armed_ = false;
@@ -84,7 +86,7 @@ void InputRouter::handle_remote_local_event(const InputEvent& event) {
 
 bool InputRouter::should_enter(const InputEvent& event) const {
     return edge_.right_edge_enters && event.kind == InputKind::mouse_move &&
-           event.x >= right_edge_ - edge_.margin_px && event.dx > 0;
+           event.x >= right_edge_ - edge_.margin_px;
 }
 
 bool InputRouter::should_leave(const InputEvent& event) const {

@@ -64,6 +64,9 @@ bool Session::start_after_connect(std::string& error) {
             connection_->send({MessageType::cursor_leave, writer.data()}, error);
         }
     });
+    input_router_->set_enter_handler([this](std::string& send_error) {
+        return connection_ && connection_->send({MessageType::cursor_enter, {}}, send_error);
+    });
     input_router_->set_leave_handler([this] {
         if (!connection_) return;
         std::string error;
@@ -119,6 +122,20 @@ void Session::handle_frame(const Frame& frame) {
             break;
         }
         case MessageType::hello_ack:
+            break;
+        case MessageType::cursor_enter:
+            if (input_router_) {
+                const auto screens = input_platform_->screens();
+                for (const auto& screen : screens) {
+                    if (screen.primary) {
+                        input_platform_->move_cursor_to(
+                            screen.x + screen.width / 2,
+                            screen.y + screen.height / 2);
+                        input_router_->set_mode(ControlMode::remote);
+                        break;
+                    }
+                }
+            }
             break;
         case MessageType::input_event: {
             InputEvent event;

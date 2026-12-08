@@ -143,7 +143,9 @@ std::string std_string(NSString* value) {
 - (void)setStatus:(const std::string&)message state:(AppState)state {
     status_.stringValue = ns_string(message);
     save_button_.title = state == AppState::connected ? @"已连接" : @"保存并启动";
-    status_item_.button.title = state == AppState::connected ? @"LAN KVM ●" : @"LAN KVM";
+    // Keep the menu bar item static. On newer macOS releases the AppKit status
+    // item proxy can be replaced while the menu bar is rebuilding; the window
+    // status label is the authoritative connection indicator.
 }
 
 - (void)addPeer:(const DiscoveredPeer&)peer {

@@ -26,12 +26,14 @@ class InputRouter {
 public:
     using SendHandler = std::function<bool(const InputEvent&, std::string&)>;
     using ModeHandler = std::function<void(ControlMode)>;
+    using EnterHandler = std::function<bool(std::string&)>;
     using LeaveHandler = std::function<void()>;
 
     explicit InputRouter(InputPlatform& platform);
     void set_edge_config(EdgeConfig config);
     void set_send_handler(SendHandler handler);
     void set_mode_handler(ModeHandler handler);
+    void set_enter_handler(EnterHandler handler);
     void set_leave_handler(LeaveHandler handler);
     void set_remote_target(bool target);
     bool start(std::string& error);
@@ -51,6 +53,7 @@ private:
     EdgeConfig edge_;
     SendHandler send_;
     ModeHandler mode_handler_;
+    EnterHandler enter_handler_;
     LeaveHandler leave_handler_;
     mutable std::mutex mutex_;
     ControlMode mode_ = ControlMode::local;
